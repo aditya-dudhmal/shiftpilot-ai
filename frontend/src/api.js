@@ -7,7 +7,8 @@ async function req(path, opts = {}) {
   })
   if (!res.ok) {
     const body = await res.json().catch(() => ({}))
-    throw new Error(body.detail || body.error || `Request failed (${res.status})`)
+    const detail = Array.isArray(body.detail) ? body.detail.map((entry) => entry.msg).join('; ') : body.detail
+    throw new Error(detail || body.error || `Request failed (${res.status})`)
   }
   return res.status === 204 ? null : res.json()
 }

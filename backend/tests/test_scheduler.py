@@ -50,3 +50,34 @@ def test_evening_cap_constraint_is_honoured():
 def test_empty_roster_returns_no_assignments():
     result = generate_schedule([])
     assert result["assignments"] == [] and result["status"] == "no-employees"
+
+
+def test_empty_roster_still_reports_all_unfilled_positions():
+    result = generate_schedule([])
+    assert sum(v["required"] for v in result["unfilled"]) == 126
+
+
+def test_shift_preference_breaks_tie_after_coverage_and_fairness():
+    employee = {"name": "Test Cook", "role": "Cook", "max_hours_per_week": 4,
+                "availability": {"Monday": ["Morning", "Evening"]}}
+    result = generate_schedule([employee], {"Morning": {"Cook": 1}, "Evening": {"Cook": 1}},
+                               [{"kind": "prefer_shift", "employee_name": "Test Cook",
+                                 "payload": {"shift": "Evening"}}])
+    assert [x["shift"] for x in result["assignments"]] == ["Evening"]
+
+
+def test_greedy_honors_strictest_caps_avoidance_and_clopening():
+    from app.scheduler import _greedy
+
+    employee = {"name": "Test Cook", "role": "Cook", "max_hours_per_week": 8,
+                "availability": {"Monday": ["Evening"], "Tuesday": ["Morning", "Midday"],
+                                 "Wednesday": ["Morning"], "Thursday": ["Morning"]}}
+    assignments, _, _ = _greedy(
+        [employee], {s: {"Cook": 1} for s in ["Morning", "Midday", "Evening"]},
+        [{"kind": "max_hours", "employee_name": "test cook", "payload": {"max_hours": cap}}
+         for cap in (8, 20)] +
+        [{"kind": "avoid_shift", "employee_name": "Test Cook", "payload": {"shift": "Midday"}}],
+    )
+    assert [(a["day"], a["shift"]) for a in assignments] == [
+        ("Monday", "Evening"), ("Wednesday", "Morning"),
+    ]

@@ -4,20 +4,29 @@ Every write goes through one of these, so bad data (a 200-hour week,
 an unknown role, a nonsense day) is rejected with a clear 422 before
 it can reach the scheduler or the database.
 """
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+from typing import Annotated
 
 from .config import DAYS, ROLES, SHIFTS
 
 SHIFT_LABELS = [s[0] for s in SHIFTS]
 
 
+Name = Annotated[str, Field(min_length=1, max_length=100)]
+
+
 class EmployeeCreate(BaseModel):
-    name: str = Field(..., min_length=1, max_length=100)
+    name: Name
     role: str
     email: str = ""
     max_hours_per_week: int = Field(20, ge=4, le=40)
     availability: dict[str, list[str]] = {}
     notes: str = ""
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _strip_name(cls, v):
+        return v.strip() if isinstance(v, str) else v
 
     @field_validator("role")
     @classmethod
@@ -38,13 +47,20 @@ class EmployeeCreate(BaseModel):
         return v
 
 
-class EmployeeUpdate(BaseModel):
-    name: str | None = None
+class EmployeeUpdate(EmployeeCreate):
+    name: Name | None = None
     role: str | None = None
     email: str | None = None
     max_hours_per_week: int | None = Field(None, ge=4, le=40)
     availability: dict[str, list[str]] | None = None
     notes: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_explicit_null(cls, data):
+        if isinstance(data, dict) and any(data.get(k, True) is None for k in cls.model_fields):
+            raise ValueError("Omit unchanged fields instead of sending null.")
+        return data
 
 
 class EmployeeOut(BaseModel):

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api } from './api.js'
 
@@ -6,7 +6,7 @@ const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'
 const SHIFTS = ['Morning', 'Midday', 'Evening']
 const ROLE_CLASS = { Cook: 'cook', Server: 'server', Cashier: 'cashier', Dishwasher: 'dishwasher', Supervisor: 'supervisor' }
 const EXAMPLES = [
-  'Give Alex fewer evening shifts next week',
+  'Give Alex fewer evening shifts',
   "Don't schedule Maya on Friday",
   'Cap Priya at 20 hours',
   'Jordan needs at least 16 hours',
@@ -27,29 +27,57 @@ export default function App() {
   const [constraints, setConstraints] = useState([])
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
+  const [resetting, setResetting] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
 
   useEffect(() => { document.documentElement.setAttribute('data-theme', theme); localStorage.setItem('sp-theme', theme) }, [theme])
 
+  useEffect(() => {
+    function syncTab() {
+      const hash = window.location.hash.slice(1)
+      setTab(TABS.includes(hash) ? hash : 'dashboard')
+    }
+    window.addEventListener('hashchange', syncTab)
+    return () => window.removeEventListener('hashchange', syncTab)
+  }, [])
+
+  function openTab(next) {
+    setTab(next)
+    window.location.hash = next
+  }
+
   async function load() {
-    setLoading(true); setError('')
+    setError('')
     try {
-      const [emps, sched, an, cons] = await Promise.all([api.employees(), api.schedule(), api.analytics(), api.constraints()])
-      setEmployees(emps); setSchedule(sched); setAnalytics(an); setConstraints(cons)
+      const [emps, sched, cons] = await Promise.all([api.employees(), api.schedule(), api.constraints()])
+      setEmployees(emps); setSchedule(sched); setAnalytics(sched.analytics); setConstraints(cons)
     } catch (e) {
-      setError(`Could not reach the API at ${window.location.origin}. Start the backend first: cd backend && uvicorn app.main:app --reload --port 8000 — ${e.message}`)
+      setError(`Couldn’t load the demo. If it was idle, give it a moment to wake up, then retry. ${e.message}`)
     } finally { setLoading(false) }
   }
   useEffect(() => { load() }, [])
 
   async function generate() {
+    if (busy || resetting) return
     setBusy(true); setError(''); setNotice('')
     try {
       const r = await api.generate()
-      setNotice(`Schedule generated with ${r.solver} — coverage ${(r.coverage * 100).toFixed(0)}%, ${r.assignments.length} shifts. ${r.unfilled.length ? `${r.unfilled.length} slots unfilled — see Conflicts.` : 'All required slots filled.'}`)
+      const short = r.unfilled.reduce((sum, slot) => sum + slot.required - slot.filled, 0)
+      setNotice(r.status === 'no-employees' ? 'Add employees before generating a schedule.' : `Schedule generated with ${r.solver}: ${(r.coverage * 100).toFixed(1)}% coverage, ${r.assignments.length} shifts. ${short ? `${short} positions unfilled. See the Schedule tab.` : 'All required positions filled.'}`)
       await load()
     } catch (e) { setError(e.message) } finally { setBusy(false) }
+  }
+
+  async function resetDemo() {
+    if (busy || resetting || !window.confirm('Restore the demo roster and clear schedules and saved rules for everyone using this demo?')) return
+    setResetting(true); setError(''); setNotice('')
+    try {
+      const r = await api.resetDemo()
+      setNotice(`Demo reset to the ${r.employees_seeded}-person synthetic roster.`)
+      await load()
+      openTab('dashboard')
+    } catch (e) { setError(e.message) } finally { setResetting(false) }
   }
 
   const conflicts = schedule?.conflicts || []
@@ -59,20 +87,20 @@ export default function App() {
   return (
     <div className="app">
       <header className="topbar">
-        <div className="brand"><div className="logo">S</div><div><h1>ShiftPilot AI</h1><p>Intelligent workforce scheduling · Campus dining demo · Week of {schedule?.week_start || '2026-11-30'}</p></div></div>
+        <div className="brand"><div className="logo">S</div><div><h1>ShiftPilot AI</h1><p>Intelligent workforce scheduling · Campus dining demo{schedule?.week_start ? ` · Week of ${schedule.week_start}` : ''}</p></div></div>
         <div style={{ display: 'flex', gap: 8 }}>
           <button className="btn" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>{theme === 'light' ? '🌙 Dark mode' : '☀️ Light mode'}</button>
-          <button className="btn" onClick={async () => { await api.resetDemo(); setNotice('Demo data reset to the 12-person synthetic roster.'); load() }}>Reset demo</button>
+          <button className="btn" disabled={busy || resetting || loading} onClick={resetDemo}>{resetting ? 'Resetting…' : 'Reset demo'}</button>
         </div>
       </header>
 
       <nav className="nav">
         {TABS.map((t) => (
-          <button key={t} className={tab === t ? 'active' : ''} onClick={() => { setTab(t); window.location.hash = t }}>{t[0].toUpperCase() + t.slice(1)}</button>
+          <button key={t} className={tab === t ? 'active' : ''} onClick={() => openTab(t)}>{t[0].toUpperCase() + t.slice(1)}</button>
         ))}
       </nav>
 
-      {error && <div className="error" role="alert">{error}</div>}
+      {error && <div className="error" role="alert">{error}{!schedule && <> <button className="btn" onClick={load}>Retry</button></>}</div>}
       {notice && <div className="success">{notice}</div>}
       {loading && <p className="muted">Loading schedule…</p>}
 
@@ -87,10 +115,10 @@ export default function App() {
             <h2 style={{ marginTop: 0 }}>This week at a glance</h2>
             <p className="muted">Generate an optimised week with OR-Tools, then ask the assistant to adjust it in plain English. No API key needed — demo mode parses instructions with built-in rules.</p>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button className="btn primary" disabled={busy} onClick={generate}>{busy ? 'Generating…' : '✦ Generate optimised schedule'}</button>
+              <button className="btn primary" disabled={busy || resetting || !schedule} onClick={generate}>{busy ? 'Generating…' : '✦ Generate optimised schedule'}</button>
               <a className="btn" href={api.exportUrl('csv')}>Download CSV</a>
               <a className="btn" href={api.exportUrl('excel')}>Download Excel</a>
-              <button className="btn" onClick={() => setTab('assistant')}>Ask the assistant →</button>
+              <button className="btn" onClick={() => openTab('assistant')}>Ask the assistant →</button>
             </div>
           </div>
           <div className="card">
@@ -105,9 +133,9 @@ export default function App() {
         </>
       )}
 
-      {!loading && tab === 'schedule' && <ScheduleView schedule={schedule} onGenerate={generate} busy={busy} />}
+      {!loading && tab === 'schedule' && <ScheduleView schedule={schedule} onGenerate={generate} busy={busy || resetting || !schedule} />}
       {!loading && tab === 'employees' && <EmployeesView employees={employees} onReload={load} setError={setError} setNotice={setNotice} />}
-      {!loading && tab === 'assistant' && <AssistantView constraints={constraints} onReload={load} setError={setError} setNotice={setNotice} onGenerate={generate} />}
+      {!loading && tab === 'assistant' && <AssistantView constraints={constraints} onReload={load} setError={setError} setNotice={setNotice} onGenerate={generate} generating={busy || resetting || !schedule} />}
       {!loading && tab === 'analytics' && <AnalyticsView analytics={analytics} />}
     </div>
   )
@@ -129,17 +157,17 @@ function ScheduleView({ schedule, onGenerate, busy }) {
       <div className="calendar">
         <div /><div className="cal-head">Mon</div><div className="cal-head">Tue</div><div className="cal-head">Wed</div><div className="cal-head">Thu</div><div className="cal-head">Fri</div><div className="cal-head">Sat</div><div className="cal-head">Sun</div>
         {SHIFTS.map((s) => (
-          <>
-            <div key={s} className="cal-slot">{s}</div>
+          <Fragment key={s}>
+            <div className="cal-slot">{s}</div>
             {DAYS.map((d) => (
               <div key={`${d}-${s}`} className="cal-cell">
                 {(byCell[`${d}|${s}`] || []).map((a, i) => (
-                  <span key={i} className={`chip ${ROLE_CLASS[a.role] || ''}`} title={`${a.role}`}>{a.employee_name.split(' ')[0]}</span>
+                  <span key={i} className={`chip ${ROLE_CLASS[a.role] || ''}`} title={`${a.employee_name} · ${a.role}`}>{a.employee_name.split(' ')[0]}</span>
                 ))}
                 {(byCell[`${d}|${s}`] || []).length === 0 && <span className="muted">—</span>}
               </div>
             ))}
-          </>
+          </Fragment>
         ))}
       </div>
       <h3>Conflicts</h3>
@@ -167,7 +195,7 @@ function EmployeesView({ employees, onReload, setError, setNotice }) {
         <table><thead><tr><th>Name</th><th>Role</th><th>Max h/wk</th><th>Available days</th><th></th></tr></thead>
           <tbody>{employees.map((e) => (
             <tr key={e.id}><td>{e.name}<br /><span className="muted">{e.email}</span></td><td>{e.role}</td><td>{e.max_hours_per_week}h</td><td>{Object.keys(e.availability || {}).filter((d) => (e.availability[d] || []).length).length} days</td>
-              <td><button className="btn danger" onClick={async () => { await api.deleteEmployee(e.id); onReload() }}>Remove</button></td></tr>
+              <td><button className="btn danger" onClick={async () => { try { await api.deleteEmployee(e.id); await onReload() } catch (err) { setError(err.message) } }}>Remove</button></td></tr>
           ))}</tbody></table>
       </div>
       <div className="card"><h3 style={{ marginTop: 0 }}>Add an employee</h3>
@@ -183,13 +211,13 @@ function EmployeesView({ employees, onReload, setError, setNotice }) {
   )
 }
 
-function AssistantView({ constraints, onReload, setError, setNotice, onGenerate }) {
+function AssistantView({ constraints, onReload, setError, setNotice, onGenerate, generating }) {
   const [text, setText] = useState('')
   const [result, setResult] = useState(null)
   const [busy, setBusy] = useState(false)
   async function ask(example) {
     const q = example || text
-    if (!q.trim()) return
+    if (!q.trim() || busy || generating) return
     setBusy(true); setError(''); setResult(null)
     try {
       const r = await api.parse(q)
@@ -201,19 +229,23 @@ function AssistantView({ constraints, onReload, setError, setNotice, onGenerate 
     <>
       <div className="card">
         <h2 style={{ marginTop: 0 }}>Natural-language assistant</h2>
-        <p className="muted">Type a scheduling instruction. It is parsed into a validated constraint — unknown names, impossible hours and contradictory rules are rejected with an explanation, never silently applied. Demo mode needs no API key; set <code>OPENAI_API_KEY</code> or <code>ANTHROPIC_API_KEY</code> in <code>.env</code> to let an LLM propose constraints (still validated the same way).</p>
+        <p className="muted">Type a scheduling instruction. It is parsed into a validated constraint — invalid instructions are rejected, and conflicting rules are flagged during schedule generation. Demo mode needs no API key; set <code>OPENAI_API_KEY</code> or <code>ANTHROPIC_API_KEY</code> in <code>.env</code> to let an LLM propose constraints (still validated the same way).</p>
         <label>Instruction</label>
-        <textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} placeholder="Give Alex fewer evening shifts next week" />
-        <div className="pill-row">{EXAMPLES.map((ex) => <button key={ex} onClick={() => { setText(ex); ask(ex) }}>{ex}</button>)}</div>
-        <p><button className="btn primary" disabled={busy} onClick={() => ask()}>{busy ? 'Parsing…' : 'Apply instruction'}</button>{' '}
-          <button className="btn" onClick={onGenerate}>Regenerate schedule with constraints</button></p>
+        <textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} placeholder="Give Alex fewer evening shifts" />
+        <div className="pill-row">{EXAMPLES.map((ex) => <button key={ex} disabled={busy || generating} onClick={() => { setText(ex); ask(ex) }}>{ex}</button>)}</div>
+        <p><button className="btn primary" disabled={busy || generating} onClick={() => ask()}>{busy ? 'Parsing…' : 'Apply instruction'}</button>{' '}
+          <button className="btn" disabled={busy || generating} onClick={onGenerate}>Regenerate schedule with constraints</button></p>
         {result && (result.ok
           ? <div className="success"><b>✓ {result.explanation}</b><br /><span className="muted">Kind: {result.kind} · Engine: {result.engine} · Confidence: {Math.round((result.confidence || 0) * 100)}%</span></div>
           : <div className="error"><b>Couldn’t apply that:</b> {result.error}</div>)}
       </div>
       <div className="card"><h3 style={{ marginTop: 0 }}>Active constraints ({constraints.length})</h3>
         {constraints.length === 0 ? <p className="muted">None yet — try an example above.</p> : (
-          <ul>{constraints.map((c) => <li key={c.id}><b>{c.employee_name}</b> — {c.kind} <code>{JSON.stringify(c.payload)}</code> <span className="muted">“{c.source_text}”</span></li>)}</ul>
+          <ul>{constraints.map((c) => <li key={c.id}><b>{c.employee_name}</b> — {c.kind} <code>{JSON.stringify(c.payload)}</code> <span className="muted">“{c.source_text}”</span>{' '}<button className="btn" disabled={busy || generating} aria-label={`Remove rule for ${c.employee_name}: ${c.kind}`} onClick={async () => {
+          setBusy(true)
+          try { await api.deleteConstraint(c.id); setNotice('Rule removed. Regenerate the schedule to apply the change.'); await onReload() }
+          catch (err) { setError(err.message) } finally { setBusy(false) }
+        }}>Remove</button></li>)}</ul>
         )}
       </div>
     </>
